@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Look for user-supplied literal terms in a Git release or local distribution."""
+import argparse
+import io
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import zipfile
+
+LIMIT = 32 * 1024 * 1024
+ZIP_LIMIT = 128 * 1024 * 1024
+
+
+def git(*args):
+    return subprocess.check_output(["git", "--no-replace-objects", *args], stderr=subprocess.DEVNULL)
+
+
+class Scan:
+    def __init__(self, terms):
+        self.terms = terms
+        self.hits = self.gaps = self.checked = 0
+        self.budget = ZIP_LIMIT
+
+    def gap(self, category):
+        self.gaps += 1
+        print("incomplete", category)
+
+    def check(self, label, data):
+        self.checked += 1
+        content = data.decode("utf-8", errors="replace").casefold()
+        for line, term in self.terms:
+            if term in content:
+                self.hits += 1
+                print("match", label, "rule", line)
+
+    def artifact(self, label, data, depth=0):
+        self.check(label, data)
+        if not zipfile.is_zipfile(io.BytesIO(data)):
+            if data.startswith(b"PK\x03\x04"):
+                self.gap(label)
+            return
+        if depth >= 3:
+            return self.gap(label)
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                for i, entry in enumerate(archive.infolist(), 1):
+                    key = f"{label}/member-{i}"
+                    self.check(key + "/name", entry.filename.encode())
+                    if entry.flag_bits & 1 or entry.file_size > min(self.budget, LIMIT):
+                        self.gap(key)
+                        continue
+                    with archive.open(entry) as src:
+                        payload = src.read(min(LIMIT, self.budget) + 1)
+                    if len(payload) != entry.file_size:
+                        self.gap(key)
+                        continue
+                    self.budget -= len(payload)
+                    self.artifact(key, payload, depth + 1)
+        except Exception:
+            self.gap(label)
+
+    def files(self, path):
+        def visit(item, base):
+            tag = f"item-{self.checked+1}"
+            self.check(tag + "/path", os.fsencode(item.relative_to(base)))
+            info = item.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                return self.gap(tag)
+            if stat.S_ISDIR(info.st_mode):
+                if item.name == ".git":
+                    return self.gap(tag)
+                for child in sorted(item.iterdir()):
+                    visit(child, base)
+            elif stat.S_ISREG(info.st_mode) and info.st_size <= LIMIT:
+                with item.open("rb") as src:
+                    data = src.read(LIMIT + 1)
+                if len(data) > LIMIT:
+                    self.gap(tag)
+                else:
+                    self.artifact(tag, data)
+            else:
+                self.gap(tag)
+        visit(path, path.parent)
+
+    def objects(self, ids):
+        if not ids:
+            raise ValueError("no objects")
+        # Read objects directly. No checkout, text conversion, hooks or external diff.
+        with subprocess.Popen(["git", "--no-replace-objects", "cat-file", "--batch"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as proc:
+            try:
+                for oid in dict.fromkeys(ids):
+                    proc.stdin.write(oid + b"\n")
+                    proc.stdin.flush()
+                    fields = proc.stdout.readline().split()
+                    if len(fields) != 3:
+                        self.gap("object")
+                        continue
+                    name, kind, size = fields
+                    label = kind.decode("ascii") + "-" + name[:12].decode("ascii")
+                    remaining = int(size)
+                    if remaining > LIMIT:
+                        self.gap(label)
+                        while remaining:
+                            chunk = proc.stdout.read(min(remaining, 65536))
+                            if not chunk:
+                                raise EOFError()
+                            remaining -= len(chunk)
+                    else:
+                        data = proc.stdout.read(remaining)
+                        if kind == b"blob":
+                            self.artifact(label, data)
+                        else:
+                            self.check(label, data)
+                    if proc.stdout.read(1) != b"\n":
+                        raise EOFError()
+            finally:
+                proc.stdin.close()
+                proc.stdout.close()
+            if proc.wait() != 0:
+                raise RuntimeError()
+
+    def history(self, all_refs):
+        if git("rev-parse", "--is-shallow-repository").strip() == b"true":
+            self.gap("shallow-history")
+        args = ["HEAD"]
+        if all_refs:
+            args.append("--all")
+            self.check("refs", git("for-each-ref", "--format=%(refname)"))
+        self.objects(git("rev-list", "--objects", "--no-object-names", *args).splitlines())
+
+    def index(self):
+        ids = []
+        for i, entry in enumerate(git("ls-files", "--stage", "-z").split(b"\0")):
+            if not entry:
+                continue
+            head, name = entry.split(b"\t",1)
+            mode, oid, stage = head.split()
+            self.check(f"index-{i+1}/path", name)
+            if mode == b"160000" or stage != b"0":
+                self.gap("index-entry")
+            else:
+                ids.append(oid)
+        self.objects(ids)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--version", action="version", version="Git Release Privacy 1.0.0")
+    p.add_argument("--terms", type=Path, required=True, help="external UTF-8 file, one literal per line")
+    sub = p.add_subparsers(dest="mode", required=True)
+    sub.add_parser("history").add_argument("--all", action="store_true", help="include all local refs and their names")
+    sub.add_parser("index")
+    sub.add_parser("artifact").add_argument("path", type=Path)
+    opts = p.parse_args()
+    os.environ["GIT_NO_LAZY_FETCH"] = "1"
+    os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+    lines = opts.terms.read_text(encoding="utf-8-sig").splitlines()
+    terms = [(i,t.strip().casefold()) for i,t in enumerate(lines,1) if t.strip()]
+    if not terms:
+        raise ValueError()
+    scan = Scan(terms)
+    if opts.mode == "index":
+        scan.index()
+    elif opts.mode == "history":
+        scan.history(opts.all)
+    else:
+        scan.files(opts.path)
+    print(f"{scan.checked} checks · {scan.hits} matches · {scan.gaps} incomplete")
+    return 2 if scan.gaps else int(bool(scan.hits))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except Exception:
+        print("Incomplete scan. Check the input, permissions and Git repository.", file=sys.stderr)
+        sys.exit(2)
