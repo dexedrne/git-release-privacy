@@ -7,10 +7,19 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+import unicodedata
 import zipfile
 
 LIMIT = 32 * 1024 * 1024
 ZIP_LIMIT = 128 * 1024 * 1024
+
+
+# A truncated ZIP, or a compressed stream that the scanner cannot unpack.
+UNREADABLE = (b"PK\x03\x04", b"\x1f\x8b", b"\xfd7zXZ\0", b"\x28\xb5\x2f\xfd", b"7z\xbc\xaf\x27\x1c", b"BZh")
+
+
+def fold(text):
+    return unicodedata.normalize("NFC", text.casefold())
 
 
 def git(*args):
@@ -29,7 +38,7 @@ class Scan:
 
     def check(self, label, data):
         self.checked += 1
-        content = data.decode("utf-8", errors="replace").casefold()
+        content = fold(data.decode("utf-8", errors="replace"))
         for line, term in self.terms:
             if term in content:
                 self.hits += 1
@@ -38,7 +47,7 @@ class Scan:
     def artifact(self, label, data, depth=0):
         self.check(label, data)
         if not zipfile.is_zipfile(io.BytesIO(data)):
-            if data.startswith(b"PK\x03\x04"):
+            if data.startswith(UNREADABLE):
                 self.gap(label)
             return
         if depth >= 3:
@@ -134,7 +143,7 @@ class Scan:
 
     def index(self):
         ids = []
-        for i, entry in enumerate(git("ls-files", "--stage", "-z").split(b"\0")):
+        for i, entry in enumerate(git("ls-files", "--stage", "-z", "--full-name", "--", ":/").split(b"\0")):
             if not entry:
                 continue
             head, name = entry.split(b"\t",1)
@@ -159,7 +168,7 @@ def main():
     os.environ["GIT_NO_LAZY_FETCH"] = "1"
     os.environ["GIT_OPTIONAL_LOCKS"] = "0"
     lines = opts.terms.read_text(encoding="utf-8-sig").splitlines()
-    terms = [(i,t.strip().casefold()) for i,t in enumerate(lines,1) if t.strip()]
+    terms = [(i,fold(t.strip())) for i,t in enumerate(lines,1) if t.strip()]
     if not terms:
         raise ValueError()
     scan = Scan(terms)

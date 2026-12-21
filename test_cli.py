@@ -1,3 +1,4 @@
+import gzip
 import io
 import os
 from pathlib import Path
@@ -25,9 +26,9 @@ class Privacy(unittest.TestCase):
         sp.run(["git","-c","user.name=Example","-c","user.email=user@example.org",*args],
                cwd=self.repo,check=True,env=self.env)
 
-    def check(self,code,*args):
+    def check(self,code,*args,cwd=None):
         got = sp.run([TOOL,"--terms",self.rules,*args],capture_output=True,text=True,
-                     cwd=self.repo,env=self.env,timeout=8)
+                     cwd=cwd or self.repo,env=self.env,timeout=8)
         self.assertNotIn("hidden-otter",(got.stdout+got.stderr).lower())
         self.assertEqual(got.returncode,code,got.stdout+got.stderr)
         return got.stdout
@@ -46,6 +47,35 @@ class Privacy(unittest.TestCase):
         out = self.check(1,"history","--all")
         for category in ("blob-","commit-","tree-"):
             self.assertIn(category,out)
+
+    def test_index_from_subdirectory(self):
+        sub = self.repo / "docs"
+        sub.mkdir()
+        (sub / "manual").write_text("clean")
+        (self.repo / "other").write_text("Hidden-Otter")
+        self.git("add", ".")
+        self.assertIn("blob-", self.check(1, "index", cwd=sub))
+        self.rules.write_text("docs/manual")
+        self.assertIn("index-", self.check(1, "index", cwd=sub))
+
+    def test_unicode_equivalence(self):
+        for rule, value in [("Café", "CAFE\u0301"), ("cafe\u0301", "CAFÉ")]:
+            self.rules.write_text(rule)
+            (self.repo / "note").write_text(value)
+            self.assertNotIn(value, self.check(1, "artifact", "note"))
+            (self.repo / value).touch()
+            self.assertIn("/path", self.check(1, "artifact", value))
+
+    def test_unsupported_compression(self):
+        payload = gzip.compress(b"hidden-otter", mtime=0)
+        (self.repo / "bundle.gz").write_bytes(payload)
+        self.check(2, "artifact", "bundle.gz")
+        with zipfile.ZipFile(self.repo / "bundle.zip", "w") as z:
+            z.writestr("item.gz", payload)
+            z.writestr("note", "Hidden-Otter")
+        report = self.check(2, "artifact", "bundle.zip")
+        self.assertIn("match ", report)
+        self.assertIn("incomplete ", report)
 
     def test_zip(self):
         inner = io.BytesIO()
