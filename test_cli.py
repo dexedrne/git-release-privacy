@@ -48,6 +48,27 @@ class Privacy(unittest.TestCase):
         for category in ("blob-","commit-","tree-"):
             self.assertIn(category,out)
 
+    def test_removed_gitlink_in_history(self):
+        note = self.repo / "160000 note"
+        note.write_text("clean")
+        self.git("add", ".")
+        self.git("commit", "-qm", "clean")
+        self.check(0, "history")
+        head = sp.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, env=self.env).strip().decode()
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{head},Hidden-Otter")
+        self.git("commit", "-qm", "link")
+        note.write_text("still clean")
+        self.git("add", note.name)
+        self.git("commit", "-qm", "edit")
+        self.git("update-index", "--force-remove", "Hidden-Otter")
+        self.git("commit", "-qm", "unlink")
+        self.check(0, "index")
+        for args in (["history"], ["history", "--all"]):
+            report = self.check(2, *args)
+            self.assertEqual(report.count(f"incomplete gitlink-{head[:12]}\n"), 1)
+            self.assertIn("match tree-", report)
+            self.assertIn(" 1 incomplete", report)
+
     def test_index_from_subdirectory(self):
         sub = self.repo / "docs"
         sub.mkdir()

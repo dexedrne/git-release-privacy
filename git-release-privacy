@@ -93,9 +93,26 @@ class Scan:
                 self.gap(tag)
         visit(path, path.parent)
 
+    def gitlinks(self, tree, width, seen):
+        # rev-list omits submodule commits, so find them in the raw tree entries.
+        pos = 0
+        while pos < len(tree):
+            end = tree.index(b"\0", pos) + 1
+            mode = int(tree[pos:end].split(b" ", 1)[0], 8)
+            pos = end + width
+            if pos > len(tree):
+                raise ValueError("truncated tree")
+            if stat.S_IFMT(mode) != 0o160000:
+                continue
+            oid = tree[end:pos].hex()
+            if oid not in seen:
+                seen.add(oid)
+                self.gap("gitlink-" + oid[:12])
+
     def objects(self, ids):
         if not ids:
             raise ValueError("no objects")
+        links = set()
         # Read objects directly. No checkout, text conversion, hooks or external diff.
         with subprocess.Popen(["git", "--no-replace-objects", "cat-file", "--batch"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -124,6 +141,8 @@ class Scan:
                             self.artifact(label, data)
                         else:
                             self.check(label, data)
+                            if kind == b"tree":
+                                self.gitlinks(data, len(name) // 2, links)
                     if proc.stdout.read(1) != b"\n":
                         raise EOFError()
             finally:

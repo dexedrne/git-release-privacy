@@ -19,7 +19,7 @@ git-release-privacy --terms ~/private-words.txt artifact package.zip
 Block a release on any nonzero result. Exit 0 means no matches in the checked material, 1 means matches, and 2 means incomplete coverage or input errors. Use a full checkout of a trusted repository.
 
 - **index** checks all staged paths and contents from any subdirectory of the checkout. Unmerged entries and submodules count as incomplete.
-- **history** scans local Git objects reachable from HEAD, including old file contents, tree entry names, commit messages, author and committer fields. Add **--all** for all local refs, ref names and reachable tag objects. History checks individual path components, so check the index or distribution separately for combined paths.
+- **history** scans local Git objects reachable from HEAD, including old file contents, tree entry names, commit messages, author and committer fields. Add **--all** for all local refs, ref names and reachable tag objects. Submodule entries anywhere in the scanned history count as incomplete, even if the submodule was later removed. Each linked commit is reported once by short ID, without its path. History checks individual path components, so check the index or distribution separately for combined paths.
 - **artifact** checks paths and bytes inside a file or directory. ZIP content is checked up to three levels deep. Symlinks, .git directories, oversized files, encrypted ZIP members and unreadable input produce an incomplete result. Limits are 32 MiB per object and 128 MiB total decompressed ZIP member data per scan.
 
 ## Limits
