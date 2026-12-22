@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Look for user-supplied literal terms in a Git release or local distribution."""
 import argparse
+import codecs
 import io
 import os
 from pathlib import Path
@@ -22,6 +23,19 @@ def fold(text):
     return unicodedata.normalize("NFC", text.casefold())
 
 
+def marked_text(data):
+    """Return text from BOM-marked UTF-16, and whether any marked text was left unread."""
+    # The UTF-32 LE mark begins with the UTF-16 LE mark, so rule out UTF-32 first.
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return "", True
+    if not data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "", False
+    try:
+        return data.decode("utf-16"), False
+    except UnicodeDecodeError:
+        return data.decode("utf-16", errors="replace"), True
+
+
 def git(*args):
     return subprocess.check_output(["git", "--no-replace-objects", *args], stderr=subprocess.DEVNULL)
 
@@ -36,16 +50,20 @@ class Scan:
         self.gaps += 1
         print("incomplete", category)
 
-    def check(self, label, data):
+    def check(self, label, data, text=""):
         self.checked += 1
         content = fold(data.decode("utf-8", errors="replace"))
+        text = fold(text)
         for line, term in self.terms:
-            if term in content:
+            if term in content or term in text:
                 self.hits += 1
                 print("match", label, "rule", line)
 
     def artifact(self, label, data, depth=0):
-        self.check(label, data)
+        text, unread = marked_text(data)
+        self.check(label, data, text)
+        if unread:
+            self.gap(label)
         if not zipfile.is_zipfile(io.BytesIO(data)):
             if data.startswith(UNREADABLE):
                 self.gap(label)

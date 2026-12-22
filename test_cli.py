@@ -1,3 +1,4 @@
+import codecs
 import gzip
 import io
 import os
@@ -86,6 +87,55 @@ class Privacy(unittest.TestCase):
             self.assertNotIn(value, self.check(1, "artifact", "note"))
             (self.repo / value).touch()
             self.assertIn("/path", self.check(1, "artifact", value))
+
+    def test_utf16_contents(self):
+        for bom, codec in [(codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be")]:
+            with self.subTest(codec=codec):
+                def write(text):
+                    data = bom + text.encode(codec)
+                    (self.repo / "note").write_bytes(data)
+                    return data
+
+                self.rules.write_text("hidden-otter\n")
+                write("clean")
+                self.check(0, "artifact", "note")
+                data = write("a HiDDen-OTTeR\n")
+                self.check(1, "artifact", "note")
+                self.git("add", "note")
+                self.assertIn("match blob-", self.check(1, "index"))
+                self.git("commit", "-qm", codec)
+                self.assertIn("match blob-", self.check(1, "history"))
+                with zipfile.ZipFile(self.root / "sample.zip", "w", compression=zipfile.ZIP_DEFLATED) as z:
+                    z.writestr("note", data)
+                    z.writestr("broken", data + b"\0")
+                report = self.check(2, "artifact", self.root / "sample.zip")
+                self.assertIn("/member-1 rule", report)
+                self.assertNotIn("/member-1\n", report)
+                self.assertIn("/member-2\n", report)
+                for rule, value in [("Café", "CAFE\u0301"), ("cafe\u0301", "CAFÉ")]:
+                    self.rules.write_text(rule)
+                    write(value)
+                    self.assertNotIn(value, self.check(1, "artifact", "note"))
+
+    def test_malformed_utf16(self):
+        for bom, codec in [(codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be")]:
+            lone = "\ud800".encode(codec, "surrogatepass")
+            for tail in (b"\0", lone):
+                with self.subTest(codec=codec, tail=tail):
+                    (self.repo / "note").write_bytes(bom + "clean".encode(codec) + tail)
+                    self.assertIn(" 0 matches · 1 incomplete", self.check(2, "artifact", "note"))
+                    (self.repo / "note").write_bytes(bom + "Hidden-Otter".encode(codec) + tail)
+                    self.assertIn(" 1 matches · 1 incomplete", self.check(2, "artifact", "note"))
+            # A mark must not hide a term stored as plain bytes.
+            (self.repo / "note").write_bytes(bom + b"Hidden-Otter")
+            self.assertIn(" 1 matches · 0 incomplete", self.check(1, "artifact", "note"))
+
+    def test_utf32_is_not_read_as_utf16(self):
+        self.rules.write_text("é")
+        for bom, codec in [(codecs.BOM_UTF32_LE, "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32-be")]:
+            with self.subTest(codec=codec):
+                (self.repo / "note").write_bytes(bom + "É".encode(codec))
+                self.assertIn(" 0 matches · 1 incomplete", self.check(2, "artifact", "note"))
 
     def test_unsupported_compression(self):
         payload = gzip.compress(b"hidden-otter", mtime=0)
