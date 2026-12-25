@@ -28,3 +28,5 @@ It finds the words on your list and nothing else. It doesn't look for passwords,
 For a quick look without a list, `scripts/check-no-secrets.sh` in [pocket-tools](https://github.com/dexedrne/pocket-tools) greps the files of one checkout for typical patterns such as keys, email addresses and home folders. It doesn't read the history.
 
 Tests: `python3 -B -m unittest -v`. They use temporary repositories and made-up words.
+
+MIT, see [LICENSE](LICENSE).
