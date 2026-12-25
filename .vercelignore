@@ -1,9 +1,0 @@
-.claude/
-.codex/
-.wt-*/
-.vercel/
-node_modules/
-dist/
-.env*
-__pycache__/
-*.py[cod]
