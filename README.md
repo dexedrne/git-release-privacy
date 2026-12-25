@@ -1,8 +1,8 @@
 # Git Release Privacy
 
-Checks whether a name, handle, email address or project word from your own private list has got into a Git history, the staged files, a build folder or a ZIP. The report shows the line number of the rule and a short ID, never the text it found.
+Check whether a name, handle, email address or project word from your own private list has got into a Git history, the staged files, a build folder or a ZIP. The report shows which line of your list matched and a short ID, never the text it found.
 
-You need Python 3.10+ and Git.
+You need Python 3.10 or newer and Git.
 
 ```sh
 git clone https://github.com/dexedrne/git-release-privacy.git
